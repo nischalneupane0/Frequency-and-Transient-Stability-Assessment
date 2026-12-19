@@ -1,0 +1,7 @@
+# MATLAB editor and operating-system temporary files
+*.asv
+*.m~
+*.autosave
+matlab_crash_dump.*
+.DS_Store
+Thumbs.db

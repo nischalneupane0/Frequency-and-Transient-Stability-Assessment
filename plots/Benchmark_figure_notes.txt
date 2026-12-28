@@ -1,0 +1,10 @@
+Data source: Main('benchmark') (local project models; checks not rerun)
+Scope: pre-penetration benchmark only; no IBR penetration or placement simulation.
+Kenyon et al., DOI 10.1109/JSYST.2023.3257284; benchmark Tables II and VI.
+Table II: both historical 10 MW (0.05 pu) and paper-stated 20 MW (0.10 pu) results; keep distinct.
+Table VI: 31.5 MW + 11.5 MVAr at MATPOWER bus 5; intact network.
+Benchmark RoCoF is 100 ms rolling; do not conflate with 500 ms fault-study RoCoF.
+D=0.001 and D=5 are study settings; neither calibrated here. VSM and default MATPOWER network differ from paper.
+No reference waveforms reconstructed, no independent EMT validation claimed, and no unsupported damping comparison.
+Full-horizon frequency plots share y-axis limits across matched load-step cases. Zoomed panels use independent y-limits and show the first 8 seconds. Legends are outside data panels, with distinct long swatches and bold panel indices.
+Missing metrics remain NaN; missing waveforms not fabricated. Console logs contain rounded values.

@@ -1,57 +1,50 @@
-function results = Main(study, options)
-% MAIN  Reduced-order IEEE 9-bus SG/GFM/GFL stability research.
-% Requires MATLAB R2020a+ and MATPOWER. Keep all four .m files together.
+function results = Load_Sensitivity(options)
+% LOAD_SENSITIVITY  Post-fault static load-model sensitivity for our 9-bus study.
+% MATLAB R2020a+; MATPOWER and SG.m, GFM.m, GFL.m must be on the path.
+% Does not change or call Main.m. Model/criterion functions copied from Main.m.
 %
-%   R = Main('reference');             % all 100 ms references + benchmark
-%   R = Main('all');                   % benchmark + full penetration/placement
-%   R = Main('penetration');           % all 25 penetration cases
-%   R = Main('placement');             % all 18 placements + C23 diagnostic
-%   R = Main('benchmark');             % Kenyon Tables II and VI
-%   R = Main('selftest');              % synthetic checks only
-%   R = Main('c23');                   % separate C23 local verification
-%   R = Main('damping',struct('ReferenceOnly',true)); % fast damping screen
-%   R = Main('damping');               % full damping sensitivity (selected cases)
-%   R = Main('damping',struct('DampingValues',[3 5 7], ...
-%       'DampingPenetrationIDs',[1 7 12 14 18],'DampingPlacementIDs',[13 17 18]));
-%   % Empty damping case list disables that group; use a new SaveFile per run.
-%   % This mode never changes the ordinary D=5 baseline or benchmark settings.
-%   R = Main('penetration',struct('CaseIDs',19)); % selected original case IDs
-%   R = Main('all',struct('SaveFile','StudyResults.mat'));
+%   R = Load_Sensitivity(struct('ReferenceOnly',true,'SaveFile','Load_Reference.mat'));
+%   R = Load_Sensitivity(struct('SaveFile','Load_Results.mat'));
+%   R = Load_Sensitivity(struct('PostZFractions',[1 .5 0], ...
+%       'PenetrationIDs',[1 12 14 17 19 23],'PlacementIDs',[], ...
+%       'SaveFile','Load_Mixed_Results.mat'));
 %
-% No figures, CSVs, Excel workbooks, logs, or folders are created automatically.
-% Optional SaveFile writes ONE MAT file after each completed study. No trial
-% checkpoints or resume support. Existing files are not overwritten.
-% Reference trajectories are retained in memory for later plotting (optional).
-% Scientific baseline: LEGACY modified GAST, provisional SG D=5, VSM GFM,
-% back-calculation GFL, PRE_PQ/FAULT_Z/POST_Z. Study-specific finite-horizon
-% screens, not grid-code compliance or independent EMT validation.
+% PostZFractions: 1 = Z (baseline), 0 = PQ, 0.5 = half Z/half PQ.
+% Pre-fault is always PQ; fault-on is always Z. Only post-fault static
+% load composition changes. Both fractions are normalized to original
+% power-flow voltage magnitude and complex demand. SG D=5 is unchanged.
+% Default is FULL search; ReferenceOnly=true evaluates 100 ms only.
+% UNKNOWN / no qualifying high-voltage root is not physical instability.
+% The 0.65-pu PQ root eligibility floor and all baseline limits are retained.
+% SaveFile must be a new MAT filename; saves after each completed case group.
+% Individual trials are not checkpoints. No automatic Excel or plots.
 
-if nargin<1 || isempty(study), study='all'; end
-if nargin<2 || isempty(options), options=struct(); end
-study=validatestring(lower(char(study)), ...
-    {'all','benchmark','penetration','placement','reference','selftest','c23','damping'});
-assert(isstruct(options) && isscalar(options),'options must be a scalar struct.');
-defaults=struct('SaveFile','','KeepReferenceTraces',true,'CaseIDs',[], ...
-    'ReferenceOnly',false,'RunC23',true,'RunChecks',true, ...
-    'DampingValues',[3 5 7],'DampingPenetrationIDs',[1 7 12 14 18], ...
-    'DampingPlacementIDs',[13 17 18]);
+if nargin<1 || isempty(options), options=struct(); end
+assert(isstruct(options) && isscalar(options),'Options must be a scalar struct.');
+defaults=struct('SaveFile','','KeepReferenceTraces',true,'ReferenceOnly',false, ...
+    'RunChecks',true,'PostZFractions',[1 0], ...
+    'PenetrationIDs',[1 12 14 17 19 23],'PlacementIDs',[], ...
+    'CaseIDs',[]);
 fields=fieldnames(options);
 for k=1:numel(fields)
-    assert(isfield(defaults,fields{k}),'Unknown option: %s',fields{k});
+    assert(isfield(defaults,fields{k}) && ~strcmp(fields{k},'CaseIDs'), ...
+        'Unknown option: %s',fields{k});
     defaults.(fields{k})=options.(fields{k});
 end
 options=defaults;
-if ~isempty(options.CaseIDs)
-    assert(ismember(study,{'penetration','placement'}), ...
-        'CaseIDs is supported only with penetration or placement.');
-end
-if strcmp(study,'damping')
-    options.DampingValues=validate_damping_vector(options.DampingValues,false,Inf);
-    options.DampingPenetrationIDs=validate_damping_vector(options.DampingPenetrationIDs,true,21);
-    options.DampingPlacementIDs=validate_damping_vector(options.DampingPlacementIDs,true,18);
-    assert(~isempty(options.DampingValues),'Select at least one damping value.');
-    assert(~isempty(options.DampingPenetrationIDs)||~isempty(options.DampingPlacementIDs), ...
-        'Select at least one case containing an SG.');
+assert(isnumeric(options.PostZFractions)&&isreal(options.PostZFractions)&& ...
+    isvector(options.PostZFractions)&&~isempty(options.PostZFractions)&& ...
+    all(isfinite(options.PostZFractions(:)))&&all(options.PostZFractions(:)>=0 & options.PostZFractions(:)<=1), ...
+    'PostZFractions must be finite numbers in [0,1].');
+options.PostZFractions=unique(double(options.PostZFractions(:).'),'stable');
+assert(numel(options.PostZFractions)>=2 && any(options.PostZFractions==1), ...
+    'Include baseline fraction 1 and at least one alternate fraction.');
+options.PenetrationIDs=load_validate_ids(options.PenetrationIDs,25);
+options.PlacementIDs=load_validate_ids(options.PlacementIDs,18);
+assert(~isempty(options.PenetrationIDs)||~isempty(options.PlacementIDs), ...
+    'Select at least one original generation configuration.');
+for name={'ReferenceOnly','KeepReferenceTraces','RunChecks'}
+    v=options.(name{1}); assert(islogical(v)&&isscalar(v),'%s must be logical scalar.',name{1});
 end
 file=char(options.SaveFile);
 if ~isempty(file)
@@ -61,42 +54,184 @@ if ~isempty(file)
     assert(exist(file,'file')==0,'SaveFile already exists; choose a new filename.');
 end
 p=study_parameters(); p.modal=modal_settings();
-p=baseline_profile(p,'LEGACY',p.sgD); % default D=5 is provisional
-results=struct('Study',study,'Options',options,'Parameters',p);
+p=baseline_profile(p,'LEGACY',p.sgD);
 fault_clock('set',Inf);
 clockCleanup=onCleanup(@()fault_clock('set',Inf)); %#ok<NASGU>
-if options.RunChecks || strcmp(study,'selftest')
-    fprintf('\nRunning controller, numerical and classification checks...\n');
+if options.RunChecks
+    fprintf('\nRunning original controller, numerical and classification checks...\n');
     gfl_controller_checks(p); study_algorithm_checks(p); modal_selftests(p);
     testP=p; testP.dt=.002; revision_selftests(testP); integrated_selftests(p);
 end
-if strcmp(study,'selftest')
-    results.Checks='PASS'; return
-end
 assert(exist('runpf','file')==2 && exist('makeYbus','file')==2 && ...
-       exist('loadcase','file')==2 && exist('mpoption','file')==2 && ...
-       exist('case9','file')==2,'MATPOWER case9 must be on the MATLAB path.');
-p=source_matpower_pf(p); results.Parameters=p;
+    exist('loadcase','file')==2 && exist('mpoption','file')==2 && ...
+    exist('case9','file')==2,'MATPOWER case9 must be on the MATLAB path.');
+p=source_matpower_pf(p);
+if options.RunChecks, load_network_checks(p); end
+results=struct('Study','load_sensitivity','Options',options,'Parameters',p);
 tTotal=tic;
-mode='FULL'; if strcmp(study,'reference') || options.ReferenceOnly, mode='REFERENCE'; end
-if strcmp(study,'damping')
-    results=run_damping_sensitivity(p,mode,options,file,results);
-    report_run_completed(tTotal);
-    return
+mode='FULL'; if options.ReferenceOnly, mode='REFERENCE'; end
+S=struct(); S.Mode=mode; S.PostZFractions=options.PostZFractions;
+S.Scope=['Fixed pre-fault PQ and fault-on Z; post-fault static Z/PQ fraction only. ', ...
+    'Original dispatch and thresholds retained; no dynamic load restoration model.'];
+S.Reference=table(); S.Bounds=table(); S.Modal=table(); S.Rankings=table();
+S.Runs=struct('PostZFraction',{},'PostModel',{},'Penetration',{},'Placement',{});
+for z=options.PostZFractions
+    q=load_profile(p,z);
+    assert(isequaln(rmfield(q,'fault'),rmfield(p,'fault')), ...
+        'Unexpected non-load parameter change.');
+    assert(isequaln(rmfield(q.fault,{'postLoadModel','postZFraction'}), ...
+        rmfield(p.fault,'postLoadModel')),'Unexpected fault setting change.');
+    model=load_stage_name(q);
+    fprintf('\n========== LOAD SENSITIVITY | %s | Z fraction %.6g | %s ==========\n',model,z,mode);
+    entry=struct('PostZFraction',z,'PostModel',model,'Penetration',[],'Placement',[]);
+    S.Runs(end+1)=entry;
+    for kind={'penetration','placement'}
+        nm=kind{1}; opts=options;
+        if strcmp(nm,'penetration'), opts.CaseIDs=options.PenetrationIDs; label='Penetration';
+        else, opts.CaseIDs=options.PlacementIDs; label='Placement'; end
+        if isempty(opts.CaseIDs), continue; end
+        out=run_cases(q,nm,mode,opts);
+        S.Runs(end).(label)=out;
+        [F,B,M,K]=load_summary(out,z,model,label);
+        S.Reference=load_append(S.Reference,F); S.Bounds=load_append(S.Bounds,B);
+        S.Modal=load_append(S.Modal,M); S.Rankings=load_append(S.Rankings,K);
+        results.LoadSensitivity=S;
+        save_results(file,results);
+    end
 end
-if ismember(study,{'all','benchmark','reference'})
-    results.Benchmark=share_benchmark(options); save_results(file,results);
+fprintf('\nModalComparable requires both pre/post locally asymptotic equilibria.\n');
+fprintf('UNKNOWN and no high-voltage root are not confirmed physical instability.\n');
+study_print_table('Load sensitivity reference (100 ms)',S.Reference);
+if ~isempty(S.Bounds)
+    B=S.Bounds(ismember(S.Bounds.Criterion,{'Sync','Strict','Relaxed','DynamicStrict','DynamicRelaxed'}),:);
+    study_print_table('Load sensitivity clearing margins',B(:, ...
+        {'PostZFraction','PostModel','Study','Case','Criterion','LastPass_ms','Upper_ms','SearchStatus','ModalComparable'}));
 end
-if ismember(study,{'all','penetration','reference'})
-    results.Penetration=run_cases(p,'penetration',mode,options); save_results(file,results);
-end
-if ismember(study,{'all','placement','reference','c23'}) && (options.RunC23 || strcmp(study,'c23'))
-    results.C23=placement_case23(p); save_results(file,results);
-end
-if ismember(study,{'all','placement','reference'})
-    results.Placement=run_cases(p,'placement',mode,options); save_results(file,results);
-end
+if ~isempty(S.Rankings), study_print_table('Load sensitivity placement rankings',S.Rankings); end
 report_run_completed(tTotal);
+end
+
+function ids=load_validate_ids(ids,maxID)
+assert(isnumeric(ids)&&isreal(ids)&&(isempty(ids)||isvector(ids))&& ...
+    all(isfinite(ids(:)))&&all(ids(:)>=1&ids(:)<=maxID&ids(:)==fix(ids(:))), ...
+    'Invalid original case IDs.');
+ids=unique(double(ids(:).'),'stable');
+end
+
+function q=load_profile(p,z)
+q=p; q.fault.postZFraction=z;
+if z==1, q.fault.postLoadModel='Z';
+elseif z==0, q.fault.postLoadModel='PQ';
+else, q.fault.postLoadModel='MIXED'; end
+end
+
+function z=post_z_fraction(p)
+switch upper(p.fault.postLoadModel)
+    case 'Z', z=1;
+    case 'PQ', z=0;
+    case 'MIXED', z=p.fault.postZFraction;
+        assert(isfinite(z)&&z>0&&z<1,'Mixed fraction must lie strictly between 0 and 1.');
+    otherwise, error('Unknown post-fault load model.');
+end
+end
+
+function s=load_stage_name(p)
+z=post_z_fraction(p);
+if z==1, s='POST_Z'; elseif z==0, s='POST_PQ'; else, s='POST_MIXED'; end
+end
+
+function load_network_checks(p)
+% Verify endpoint and intermediate load partitions on all-SG and hybrid
+% networks, including source admittances, exact unchanged pre/fault stages,
+% nominal complex demand, and the matching modal stage name.
+[~,plan]=integrated_plan(p);
+for id=[1 19]
+    [q,types]=case_parameters(p,plan,id,false);
+    n0=mixed_make_network(q,types);
+    base=fault_networks(n0,load_profile(q,1));
+    purePQ=fault_networks(n0,load_profile(q,0));
+    mid=fault_networks(n0,load_profile(q,.5));
+    Yload=diag(conj(q.Sload)./abs(q.Vpf).^2);
+    assert(isequaln(base.pre,purePQ.pre)&&isequaln(base.pre,mid.pre), ...
+        'Pre-fault network changed.');
+    assert(isequaln(base.flt,purePQ.flt)&&isequaln(base.flt,mid.flt), ...
+        'Fault-on network changed.');
+    tol=1e-10*max(1,norm(base.post.Ynn,inf));
+    assert(norm(base.post.Ynn-purePQ.post.Ynn-Yload,inf)<tol, ...
+        'Pure Z / PQ network endpoint mismatch.');
+    assert(norm(mid.post.Ynn-purePQ.post.Ynn-.5*Yload,inf)<tol, ...
+        'Mixed load admittance mismatch.');
+    assert(base.post.linear&&~purePQ.post.linear&&~mid.post.linear, ...
+        'Incorrect constant-impedance / nonlinear solver selection.');
+    assert(base.post.pqFraction==0&&purePQ.post.pqFraction==1&&mid.post.pqFraction==.5);
+    for z=[1 .5 0]
+        a=load_profile(q,z); net=fault_networks(n0,a);
+        % At original PF voltage, total nominal power is preserved.
+        sz=conj(z*diag(Yload)).*abs(q.Vpf).^2;
+        sp=net.post.pqFraction*q.Sload;
+        assert(norm(sz+sp-q.Sload,inf)<1e-10,'Nominal load mismatch.');
+        % Compare actual modeled load current at depressed voltage to analytic value.
+        li=n0.loadIdx; vv=.8*q.Vpf(li);
+        got=(net.post.Ynn(li,li)-purePQ.post.Ynn(li,li))*vv+conj(sp(li)./vv);
+        want=conj(q.Sload(li).*(z*.8^2+(1-z))./vv);
+        assert(norm(got-want,inf)<tol,'Mixed-load current mismatch.');
+    end
+end
+assert(strcmp(load_stage_name(load_profile(p,1)),'POST_Z')&& ...
+    strcmp(load_stage_name(load_profile(p,0)),'POST_PQ')&& ...
+    strcmp(load_stage_name(load_profile(p,.5)),'POST_MIXED'));
+fprintf('Load-model checks PASS: matched endpoints, load partition, unchanged pre/fault network, modal stage labels.\n');
+end
+
+function [F,B,M,K]=load_summary(out,z,model,label)
+R=out.Pass_at_reference; M=out.Modal_All;
+F=out.Reference_Frequency(:,{'Case','RoCoF_Hz_s','Nadir_Hz','Peak_Hz','Late1_Hz','MaxSep_deg','ModalGate','Damping'});
+assert(isequal(F.Case,R.Case),'Reference table case mismatch.');
+F.IBR_pct=R.IBR_pct; F.GFM_of_IBR_pct=R.GFM_of_IBR_pct;
+if ismember('Assignment',R.Properties.VariableNames), F.Assignment=R.Assignment;
+else, F.Assignment=repmat({'Uniform'},height(F),1); end
+for name={'First','Multi','PLL175','Sync','Strict','Relaxed','Dynamic','DynamicStrict','DynamicRelaxed'}
+    F.(name{1})=R.(name{1});
+end
+F.PreAlpha_per_s=nan(height(F),1); F.PostAlpha_per_s=nan(height(F),1);
+F.PostEquilibrium_Hz=nan(height(F),1);
+F.PreStatus=repmat({'UNKNOWN'},height(F),1); F.PostStatus=F.PreStatus;
+for i=1:height(F)
+    id=F.Case(i);
+    pre=M(M.Case==id & strcmp(M.Stage,'PRE_PQ'),:);
+    post=M(M.Case==id & strcmp(M.Stage,model),:);
+    if height(pre)==1, F.PreAlpha_per_s(i)=pre.Alpha_per_s; F.PreStatus{i}=pre.Status{1}; end
+    if height(post)==1
+        F.PostAlpha_per_s(i)=post.Alpha_per_s; F.PostStatus{i}=post.Status{1};
+        F.PostEquilibrium_Hz(i)=post.Equilibrium_Hz;
+    end
+end
+F.ModalComparable=strcmp(F.PreStatus,'LOCALLY_ASYMPTOTIC') & strcmp(F.PostStatus,'LOCALLY_ASYMPTOTIC');
+B=out.CCT_Bounds; B.ModalComparable=false(height(B),1);
+for i=1:height(B)
+    B.ModalComparable(i)=any(F.Case==B.Case(i)&F.ModalComparable);
+end
+K=table();
+if isfield(out,'Ranking_Changes')
+    K=out.Ranking_Changes; K.ModalComparable=false(height(K),1);
+    for i=1:height(K)
+        K.ModalComparable(i)=any(F.Case==K.CaseA(i)&F.ModalComparable) && ...
+            any(F.Case==K.CaseB(i)&F.ModalComparable);
+    end
+    K=load_tag(K,z,model,label);
+end
+F=load_tag(F,z,model,label); B=load_tag(B,z,model,label); M=load_tag(M,z,model,label);
+end
+
+function T=load_tag(T,z,model,label)
+T=addvars(T,repmat(z,height(T),1),repmat({model},height(T),1), ...
+    repmat({label},height(T),1),'Before',1, ...
+    'NewVariableNames',{'PostZFraction','PostModel','Study'});
+end
+
+function A=load_append(A,B)
+if isempty(B), return; end
+if isempty(A), A=B; else, A=[A;B]; end
 end
 
 % =========================================================================
@@ -320,115 +455,6 @@ try
 catch ME
     warning('Research:SaveFailed','Could not save %s: %s. Results remain in memory.',file,ME.message);
 end
-end
-
-function v=validate_damping_vector(v,isID,maxID)
-% Preserve the user-selected values and original case identifiers.
-assert(isnumeric(v)&&isreal(v)&&(isempty(v)||isvector(v))&&all(isfinite(v(:))), ...
-    'Damping values and case lists must be finite real numeric vectors.');
-if isID
-    assert(all(v(:)>=1 & v(:)<=maxID & v(:)==fix(v(:))), ...
-        'Invalid case ID; penetration sensitivity supports SG-containing C01-C21.');
-else
-    assert(all(v(:)>=0),'SG damping must be nonnegative.');
-end
-v=unique(double(v(:).'),'stable');
-end
-
-function results=run_damping_sensitivity(p,mode,options,file,results)
-% One-factor-at-a-time SG damping test. Use the existing solver, modal
-% analysis, classification, shared-cache clearing search and ranking logic.
-% No retuning, no changes to normal modes, no figures or extra folders.
-% Modal-invalid trials are retained for transparency, but flagged as not
-% comparable for a study requiring locally stable pre/post equilibria.
-S=struct(); S.Mode=mode; S.Values=options.DampingValues;
-S.Reference=table(); S.Bounds=table(); S.Rankings=table();
-S.Runs=struct('D',{},'Penetration',{},'Placement',{});
-S.Scope=['Conditional sensitivity at fixed governor, dispatch, load model, ' ...
-    'network, solver and stability criteria; not plant calibration.'];
-for D=options.DampingValues
-    fprintf('\n========== SG DAMPING SENSITIVITY | D = %.6g | %s ==========\n',D,mode);
-    q=p; q.sgD=D; % The only physical parameter changed.
-    % Verify explicitly that all remaining settings equal the original.
-    assert(isequaln(rmfield(q,'sgD'),rmfield(p,'sgD')),'Unexpected parameter change.');
-    entry=struct('D',D,'Penetration',[],'Placement',[]);
-    for kind={'penetration','placement'}
-        nm=kind{1}; opts=options;
-        if strcmp(nm,'penetration')
-            opts.CaseIDs=options.DampingPenetrationIDs; label='Penetration';
-        else
-            opts.CaseIDs=options.DampingPlacementIDs; label='Placement';
-        end
-        if isempty(opts.CaseIDs),continue;end
-        out=run_cases(q,nm,mode,opts);
-        entry.(label)=out;
-        [F,B,K]=damping_tables(out,D,label);
-        S.Reference=append_damping_table(S.Reference,F);
-        S.Bounds=append_damping_table(S.Bounds,B);
-        S.Rankings=append_damping_table(S.Rankings,K);
-    end
-    S.Runs(end+1)=entry; %#ok<AGROW>
-    results.Damping=S;
-    % Optional single MAT file updated after each complete D setting.
-    save_results(file,results);
-end
-fprintf('\nModalComparable requires both pre/post locally asymptotic statuses.\n');
-fprintf('Non-comparable rows are retained; do not interpret them as robust stable-start margins.\n');
-study_print_table('Damping sensitivity - reference',S.Reference);
-if ~isempty(S.Bounds)
-    B=S.Bounds(ismember(S.Bounds.Criterion,{'Sync','Strict','Relaxed'}),:);
-    study_print_table('Damping sensitivity - principal clearing margins',B(:, ...
-        {'SG_D','Study','Case','Criterion','LastPass_ms','Upper_ms','SearchStatus','ModalComparable'}));
-end
-if ~isempty(S.Rankings)
-    study_print_table('Damping sensitivity - placement rankings',S.Rankings);
-end
-end
-
-function [F,B,K]=damping_tables(out,D,label)
-% Produce compact comparison tables with the original case IDs, modal
-% status and numerical brackets. Never replace unknowns by numeric zeros.
-R=out.Pass_at_reference; M=out.Modal_All;
-F=out.Reference_Frequency(:,{'Case','RoCoF_Hz_s','Nadir_Hz','Peak_Hz','Late1_Hz','MaxSep_deg','ModalGate','Damping'});
-F.PreAlpha_per_s=nan(height(F),1); F.PostAlpha_per_s=nan(height(F),1);
-F.PreStatus=repmat({'UNKNOWN'},height(F),1); F.PostStatus=F.PreStatus;
-F.Sync=repmat({'UNKNOWN'},height(F),1); F.Strict=F.Sync; F.Relaxed=F.Sync;
-for i=1:height(F)
-    id=F.Case(i);
-    pre=M(M.Case==id & strcmp(M.Stage,'PRE_PQ'),:);
-    post=M(M.Case==id & strcmp(M.Stage,'POST_Z'),:);
-    if height(pre)==1, F.PreAlpha_per_s(i)=pre.Alpha_per_s; F.PreStatus{i}=pre.Status{1}; end
-    if height(post)==1, F.PostAlpha_per_s(i)=post.Alpha_per_s; F.PostStatus{i}=post.Status{1}; end
-    j=find(R.Case==id,1);
-    F.Sync{i}=R.Sync{j}; F.Strict{i}=R.Strict{j}; F.Relaxed{i}=R.Relaxed{j};
-end
-F.ModalComparable=strcmp(F.PreStatus,'LOCALLY_ASYMPTOTIC') & strcmp(F.PostStatus,'LOCALLY_ASYMPTOTIC');
-B=out.CCT_Bounds; B.ModalComparable=false(height(B),1);
-for i=1:height(B)
-    B.ModalComparable(i)=any(F.Case==B.Case(i) & F.ModalComparable);
-end
-K=table();
-if isfield(out,'Ranking_Changes')
-    K=out.Ranking_Changes;
-    K.ModalComparable=false(height(K),1);
-    for i=1:height(K)
-        K.ModalComparable(i)=any(F.Case==K.CaseA(i) & F.ModalComparable) && ...
-            any(F.Case==K.CaseB(i) & F.ModalComparable);
-    end
-    K=tag_damping_table(K,D,label);
-end
-F=tag_damping_table(F,D,label); B=tag_damping_table(B,D,label);
-end
-
-function T=tag_damping_table(T,D,label)
-% Each output row explicitly identifies the damping setting and study type.
-T=addvars(T,repmat(D,height(T),1),repmat({label},height(T),1), ...
-    'Before',1,'NewVariableNames',{'SG_D','Study'});
-end
-
-function A=append_damping_table(A,B)
-if isempty(B),return;end
-if isempty(A),A=B;else,A=[A;B];end
 end
 
 function out=share_benchmark(options)
@@ -842,6 +868,10 @@ Vopen = n.Z*B;                                    % bus voltages with no load
 S = p.Sload;
 if post, S(p.stepIdx) = S(p.stepIdx) + p.Sincrement; end
 linear = isfield(n,'linear') && n.linear;
+if isfield(n,'pqFraction') && n.pqFraction>0 && n.pqFraction<1
+    % Only the PQ fraction enters Newton and the VI/CSA limiter solve.
+    S = n.pqFraction*S;
+end
 if linear
     % Fault study: the loads are constant impedances that are
     % already part of n.Ynn, so the network is linear and needs no Newton
@@ -951,11 +981,11 @@ function n = fault_stage_network(n0, p, stage)
 n = n0;
 switch stage
     case 'fault'
-        Y = p.Ybus;      useZ = true;  addFault = true;
+        Y = p.Ybus;      zFrac = 1;  addFault = true;
     case 'post'
-        Y = p.YbusPost;  useZ = strcmpi(p.fault.postLoadModel, 'Z');  addFault = false;
+        Y = p.YbusPost;  zFrac = post_z_fraction(p);  addFault = false;
     case 'check'
-        Y = p.Ybus;      useZ = true;  addFault = false;
+        Y = p.Ybus;      zFrac = 1;  addFault = false;
     otherwise
         error('Unknown fault stage "%s".', stage);
 end
@@ -967,8 +997,10 @@ for i = 1:p.ng
 end
 
 % Constant-impedance loads from the power-flow voltages.
-if useZ
-    Y = Y + diag(conj(p.Sload)./abs(p.Vpf).^2);
+if zFrac==1
+    Y = Y + diag(conj(p.Sload)./abs(p.Vpf).^2); % unchanged baseline
+elseif zFrac>0
+    Y = Y + zFrac*diag(conj(p.Sload)./abs(p.Vpf).^2);
 end
 
 % Fault impedance at the faulted bus.
@@ -981,7 +1013,8 @@ n.Ynn  = Y;
 n.Z    = Y\eye(p.nb);
 n.Zll  = n.Z(n.loadIdx, n.loadIdx);
 n.Zcol = n.Z(:, n.loadIdx);
-n.linear = useZ;                                  % read by mixed_electrical_power
+n.linear = (zFrac==1);                           % read by mixed_electrical_power
+n.pqFraction = 1-zFrac;
 end
 
 function [pre, nets, pos] = fault_setup(p, types)
@@ -1437,9 +1470,10 @@ function a=sg_audit_point(q,types,stage,m,previous)
 fault_clock('set',Inf); n0=mixed_make_network(q,types); [x0,pos]=mixed_initial_state(n0,q,types); nets=fault_networks(n0,q);
 switch stage
     case 'PRE_PQ', net=nets.pre;
-    case 'POST_Z', net=nets.post;
+    case {'POST_Z','POST_PQ','POST_MIXED'}
+        assert(strcmp(stage,load_stage_name(q)),'Modal stage/load-model mismatch.');
+        net=nets.post;
     case 'INTACT_Z', net=nets.chk;
-    case 'POST_PQ', q.fault.postLoadModel='PQ'; net=fault_stage_network(n0,q,'post');
     otherwise, error('Unknown audit stage');
 end
 ref=pos(find(types~=4,1)); keep=setdiff((1:numel(x0))',ref,'stable');
@@ -1469,7 +1503,7 @@ end
 function [M,E]=integrated_modal(q,types,id)
 % Evaluate pre/post local stability, keeping UNKNOWN if no reliable equilibrium.
 M=cell(0,13); E=cell(0,5);
-for st={'PRE_PQ','POST_Z'}
+for st={'PRE_PQ',load_stage_name(q)}
     s=st{1};
     try
         a=sg_audit_point(q,types,s,q.modal,[]); z=NaN; hz=NaN;
@@ -2219,7 +2253,8 @@ if k==2 && strcmp(hdr{1},'Setting')
     return
 end
 keys=1;
-if all(ismember({'SG_D','Study'},hdr)), keys=find(ismember(hdr,{'SG_D','Study','Case','CaseA','CaseB','Criterion','SecurityCriterion'}));
+if all(ismember({'PostZFraction','PostModel','Study'},hdr))
+    keys=find(ismember(hdr,{'PostZFraction','PostModel','Study','Case','CaseA','CaseB','Criterion','SecurityCriterion'}));
 elseif all(ismember({'SG_D_Setting','Device','Step_MW'},hdr)), keys=find(ismember(hdr,{'SG_D_Setting','Device','Step_MW'}));
 elseif all(ismember({'SG_D_Setting','Scenario','Assignment'},hdr)), keys=find(ismember(hdr,{'SG_D_Setting','Scenario','Assignment'}));
 elseif all(ismember({'IBR %','GFM/IBR %'},hdr)), keys=find(ismember(hdr,{hdr{1},'B1/B2/B3','IBR %','GFM/IBR %'}));
